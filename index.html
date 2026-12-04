@@ -540,6 +540,7 @@
         let cachedFunnelSummary = null;
         let cachedShareSummary = null;
         let cachedShareRows = null;
+        let cachedWebRows = null;   // kaar.tje.app visits (sheet "Web")
 
         // Access key. Deliberately NOT baked into this file — the page is
         // publicly reachable, so a hard-coded key would be readable by
@@ -607,6 +608,7 @@
                     cachedFunnelSummary = json.funnelSummary || null;
                     cachedShareSummary = json.shareSummary || null;
                     cachedShareRows = json.shareRows || null;
+                    cachedWebRows = json.webRows || null;
                     renderDashboard(cachedRows, cachedFunnelRows, cachedFunnelSummary,
                                     cachedShareSummary, cachedShareRows);
                 } else {
@@ -1176,6 +1178,123 @@
         function esc(v) {
             return String(v == null ? '' : v).replace(/[&<>"']/g, ch =>
                 ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+        }
+
+        // ---- Website -------------------------------------------------------
+        // kaar.tje.app's anonymous visit events (landing-src/visits.js →
+        // sheet "Web"): one row per event, tied together per page load by
+        // a random `visit` id. Counts are distinct visits that got that far.
+        const WEB_STEPS = [
+            { key: 'page_view',     label: 'Visited' },
+            { key: 'scroll_50',     label: 'Scrolled half way', landingOnly: true },
+            { key: 'card_touch',    label: 'Touched the card', landingOnly: true },
+            { key: 'reached_badge', label: 'Saw the App Store badge' },
+            { key: 'badge_tap',     label: 'Tapped App Store' }
+        ];
+        const WEB_CLIENT_LABELS = { instagram: 'Instagram app', facebook: 'Facebook app',
+            iphone: 'iPhone browser', ipad: 'iPad', android: 'Android', desktop: 'Desktop', other: 'Other' };
+
+        function renderWebsiteTab(webRows) {
+            const pct = (n, d) => d ? `${(n / d * 100).toFixed(0)}%` : '—';
+            if (!webRows || webRows.length < 2) {
+                return `<div class="chart-card"><h3>Website</h3><div style="color:#777;font-size:14px;line-height:1.6">
+                    No visits to kaar.tje.app recorded yet.
+                    ${webRows ? '' : '<br><span style="color:#ba9b6b">The script returns no <code>webRows</code>: redeploy google_apps_script.js.</span>'}
+                    </div></div>`;
+            }
+            const h = webRows[0];
+            const col = name => h.indexOf(name);
+            const tI = col('timestamp'), eI = col('event'), pI = col('page'), cI = col('ct'),
+                  vI = col('visit'), clI = col('client');
+
+            // One record per visit: where it came from, and what it did.
+            const visits = dict();
+            for (let i = 1; i < webRows.length; i++) {
+                const r = webRows[i], id = String(r[vI] || '');
+                if (!id) continue;
+                const v = visits[id] || (visits[id] = { page: r[pI] || '', ct: r[cI] || '', client: r[clI] || 'other',
+                                                         t: new Date(r[tI]).getTime(), did: dict() });
+                v.did[r[eI]] = true;
+            }
+            const all = Object.values(visits).filter(v => v.did.page_view);
+
+            const funnelRows = (list, landing) => {
+                const n = list.length;
+                return WEB_STEPS.filter(st => landing || !st.landingOnly).map(st => {
+                    const k = list.filter(v => v.did[st.key]).length;
+                    return { label: st.label, n: k, share: pct(k, n), w: n ? k / n * 100 : 0 };
+                });
+            };
+
+            let html = '';
+
+            // Per campaign and page: the table to compare ads by.
+            const groups = dict();
+            all.forEach(v => {
+                const key = (v.ct || '(no campaign)') + '\u0000' + v.page;
+                (groups[key] || (groups[key] = [])).push(v);
+            });
+            const keys = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length);
+            html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px">';
+            html += '<h3>By campaign <span style="color:#555;font-weight:400;font-size:13px">· distinct visits that got that far</span></h3>';
+            html += '<table><thead><tr><th>Campaign</th><th>Page</th><th>Visits</th><th>Half way</th><th>Saw badge</th><th>Tapped App Store</th><th>Tap rate</th></tr></thead><tbody>';
+            keys.forEach(key => {
+                const list = groups[key], [ct, page] = key.split('\u0000');
+                const n = list.length, c = k => list.filter(v => v.did[k]).length;
+                const landing = page === 'landing';
+                html += `<tr><td>${esc(ct)}</td><td>${esc(page === 'go' ? '/go/' : page === 'landing' ? '/' : page)}</td>
+                    <td>${n}</td><td>${landing ? c('scroll_50') : '—'}</td><td>${c('reached_badge')}</td>
+                    <td>${c('badge_tap')}</td><td><strong>${pct(c('badge_tap'), n)}</strong></td></tr>`;
+            });
+            html += '</tbody></table></div>';
+
+            // The funnel for the biggest campaign on the landing page.
+            const top = keys.find(k => k.endsWith('\u0000landing'));
+            if (top) {
+                const list = groups[top];
+                html += '<div class="chart-card" style="margin-bottom:24px">';
+                html += `<h3>Landing page funnel — ${esc(top.split('\u0000')[0])}<span style="color:#555;font-weight:400"> · ${list.length} visits</span></h3><div class="bar-chart">`;
+                funnelRows(list, true).forEach(st => {
+                    html += `<div class="bar-row">
+                        <div class="bar-label" style="width:170px">${st.label}</div>
+                        <div class="bar-track"><div class="bar-fill" style="width:${st.w.toFixed(1)}%;background:#ED9B61;opacity:${0.4 + st.w / 200}"></div></div>
+                        <div class="bar-count" style="width:90px">${st.n} <span style="color:#555">(${st.share})</span></div>
+                    </div>`;
+                });
+                html += '</div></div>';
+            }
+
+            // Which browser: Instagram's own means the ad sent them.
+            const byClient = dict();
+            all.forEach(v => { const b = byClient[v.client] || (byClient[v.client] = { n: 0, tap: 0 }); b.n++; if (v.did.badge_tap) b.tap++; });
+            html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px"><h3>By browser</h3>';
+            html += '<table><thead><tr><th>Browser</th><th>Visits</th><th>Tapped App Store</th><th>Tap rate</th></tr></thead><tbody>';
+            Object.keys(byClient).sort((a, b) => byClient[b].n - byClient[a].n).forEach(k => {
+                const b = byClient[k];
+                html += `<tr><td>${esc(WEB_CLIENT_LABELS[k] || k)}</td><td>${b.n}</td><td>${b.tap}</td><td>${pct(b.tap, b.n)}</td></tr>`;
+            });
+            html += '</tbody></table></div>';
+
+            // Visits per day, last 14 days.
+            const days = [];
+            for (let d = 13; d >= 0; d--) {
+                const day = new Date(); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - d);
+                days.push({ start: day.getTime(), label: day.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }), n: 0, tap: 0 });
+            }
+            all.forEach(v => {
+                for (let i = days.length - 1; i >= 0; i--) if (v.t >= days[i].start) { days[i].n++; if (v.did.badge_tap) days[i].tap++; break; }
+            });
+            const max = Math.max(1, ...days.map(d => d.n));
+            html += '<div class="chart-card" style="margin-bottom:24px"><h3>Visits per day <span style="color:#555;font-weight:400;font-size:13px">· last 14 days, App Store taps after the slash</span></h3><div class="bar-chart">';
+            days.forEach(d => {
+                html += `<div class="bar-row">
+                    <div class="bar-label" style="width:70px">${d.label}</div>
+                    <div class="bar-track"><div class="bar-fill" style="width:${(d.n / max * 100).toFixed(1)}%;background:#ED9B61"></div></div>
+                    <div class="bar-count" style="width:70px">${d.n} / ${d.tap}</div>
+                </div>`;
+            });
+            html += '</div></div>';
+            return html;
         }
 
         function summarizePaywall(funnelRows, captureRows) {
@@ -1918,6 +2037,8 @@
             const tl = document.getElementById('tab-timeline');
             const sh = document.getElementById('tab-sharing');
             const pw = document.getElementById('tab-paywall');
+            const wb = document.getElementById('tab-website');
+            if (wb) wb.style.display = name === 'website' ? '' : 'none';
             const us = document.getElementById('tab-usage');
             if (ov) ov.style.display = name === 'overview' ? '' : 'none';
             if (us) us.style.display = name === 'usage' ? '' : 'none';
@@ -2297,6 +2418,7 @@
                 <button class="tab-btn" data-tab="timeline" onclick="switchTab('timeline')">Capture timeline</button>
                 <button class="tab-btn" data-tab="sharing" onclick="switchTab('sharing')">Sharing</button>
                 <button class="tab-btn" data-tab="paywall" onclick="switchTab('paywall')">Paywall</button>
+                <button class="tab-btn" data-tab="website" onclick="switchTab('website')">Website</button>
             </div>`;
             document.getElementById('content').innerHTML =
                 tabBar
@@ -2304,7 +2426,8 @@
                 + `<div id="tab-usage" style="display:none">${renderUsageTab(lastUsage, deviceInfo)}</div>`
                 + `<div id="tab-timeline" style="display:none">${timelineHtml}</div>`
                 + `<div id="tab-sharing" style="display:none">${renderSharingTab(shareRows, shareSummary)}</div>`
-                + `<div id="tab-paywall" style="display:none">${renderPaywallTab(lastPaywall, deviceInfo)}</div>`;
+                + `<div id="tab-paywall" style="display:none">${renderPaywallTab(lastPaywall, deviceInfo)}</div>`
+                + `<div id="tab-website" style="display:none">${renderWebsiteTab(cachedWebRows)}</div>`;
             switchTab(activeTab);
         }
 
