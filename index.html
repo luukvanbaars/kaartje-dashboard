@@ -1205,7 +1205,7 @@
             const h = webRows[0];
             const col = name => h.indexOf(name);
             const tI = col('timestamp'), eI = col('event'), pI = col('page'), cI = col('ct'),
-                  vI = col('visit'), clI = col('client');
+                  vI = col('visit'), clI = col('client'), coI = col('country'), tzI = col('timezone');
 
             // One record per visit: where it came from, and what it did.
             const visits = dict();
@@ -1213,6 +1213,8 @@
                 const r = webRows[i], id = String(r[vI] || '');
                 if (!id) continue;
                 const v = visits[id] || (visits[id] = { page: r[pI] || '', ct: r[cI] || '', client: r[clI] || 'other',
+                                                         country: coI >= 0 ? String(r[coI] || '') : '',
+                                                         tz: tzI >= 0 ? String(r[tzI] || '') : '',
                                                          t: new Date(r[tI]).getTime(), did: dict() });
                 v.did[r[eI]] = true;
             }
@@ -1272,6 +1274,23 @@
             Object.keys(byClient).sort((a, b) => byClient[b].n - byClient[a].n).forEach(k => {
                 const b = byClient[k];
                 html += `<tr><td>${esc(WEB_CLIENT_LABELS[k] || k)}</td><td>${b.n}</td><td>${b.tap}</td><td>${pct(b.tap, b.n)}</td></tr>`;
+            });
+            html += '</tbody></table></div>';
+
+            // Where from: the browser's region setting (en-CA → CA), with the
+            // time zone's city for when the region is missing or says US by
+            // default.
+            const byPlace = dict();
+            all.forEach(v => {
+                const key = (v.country || '?') + '\u0000' + (v.tz || '');
+                const b = byPlace[key] || (byPlace[key] = { n: 0, tap: 0 }); b.n++; if (v.did.badge_tap) b.tap++;
+            });
+            html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px"><h3>By place <span style="color:#555;font-weight:400;font-size:13px">· region setting and time zone, not a location</span></h3>';
+            html += '<table><thead><tr><th>Region</th><th>Time zone</th><th>Visits</th><th>Tapped App Store</th></tr></thead><tbody>';
+            Object.keys(byPlace).sort((a, b) => byPlace[b].n - byPlace[a].n).forEach(k => {
+                const [c, tz] = k.split('\u0000'), b = byPlace[k];
+                const region = c === '?' ? '<span style="color:#666">unknown</span>' : `${countryFlag(c)} ${esc(c)}`;
+                html += `<tr><td>${region}</td><td>${esc(tz.replace(/^[^/]+\//, '').replace(/_/g, ' ')) || '—'}</td><td>${b.n}</td><td>${b.tap}</td></tr>`;
             });
             html += '</tbody></table></div>';
 
