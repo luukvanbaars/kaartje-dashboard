@@ -1194,20 +1194,14 @@
         const WEB_CLIENT_LABELS = { instagram: 'Instagram app', facebook: 'Facebook app',
             iphone: 'iPhone browser', ipad: 'iPad', android: 'Android', desktop: 'Desktop', other: 'Other' };
 
-        function renderWebsiteTab(webRows) {
-            const pct = (n, d) => d ? `${(n / d * 100).toFixed(0)}%` : '—';
-            if (!webRows || webRows.length < 2) {
-                return `<div class="chart-card"><h3>Website</h3><div style="color:#777;font-size:14px;line-height:1.6">
-                    No visits to kaar.tje.app recorded yet.
-                    ${webRows ? '' : '<br><span style="color:#ba9b6b">The script returns no <code>webRows</code>: redeploy google_apps_script.js.</span>'}
-                    </div></div>`;
-            }
+        /// One record per kaar.tje.app page load that sent a page_view:
+        /// { page, ct, client, country, tz, t, did: event → true }.
+        function webVisits(webRows) {
+            if (!webRows || webRows.length < 2) return [];
             const h = webRows[0];
             const col = name => h.indexOf(name);
             const tI = col('timestamp'), eI = col('event'), pI = col('page'), cI = col('ct'),
                   vI = col('visit'), clI = col('client'), coI = col('country'), tzI = col('timezone');
-
-            // One record per visit: where it came from, and what it did.
             const visits = dict();
             for (let i = 1; i < webRows.length; i++) {
                 const r = webRows[i], id = String(r[vI] || '');
@@ -1218,7 +1212,127 @@
                                                          t: new Date(r[tI]).getTime(), did: dict() });
                 v.did[r[eI]] = true;
             }
-            const all = Object.values(visits).filter(v => v.did.page_view);
+            return Object.values(visits).filter(v => v.did.page_view);
+        }
+
+        // ---- Website → app ---------------------------------------------------
+        // Nothing links one visitor to one device: the App Store drops the
+        // link's parameters, and the privacy policy promises the website
+        // counter identifies nobody. So this lines the two up in TOTALS, per
+        // day and per region, to see whether busy website days turn into
+        // first opens and first saves. Downloads per website link only exist
+        // in App Store Connect (Acquisition › Campaigns), so they're typed in
+        // here and kept in this browser only.
+        let ascDownloads = (() => { try { return JSON.parse(localStorage.getItem('ascDownloads') || '{}') || {}; } catch (e) { return {}; } })();
+        function setAscDownloads(day, value) {
+            const n = parseInt(value, 10);
+            if (Number.isFinite(n) && n >= 0) ascDownloads[day] = n; else delete ascDownloads[day];
+            localStorage.setItem('ascDownloads', JSON.stringify(ascDownloads));
+            const el = document.getElementById('journey');
+            if (el) el.outerHTML = renderJourney(cachedWebRows, lastUsage, lastUsageDevices);
+        }
+
+        function renderJourney(webRows, usageDevices, deviceInfo) {
+            const DAY = 86400000, now = Date.now();
+            const visits = webVisits(webRows);
+            const devices = (usageDevices || []).filter(d => d.kind === 'appstore');
+            const pct = (n, d) => d ? `${(n / d * 100).toFixed(0)}%` : '—';
+            const AS = '#ED9B61';
+
+            // Last 30 days, by local day.
+            const days = [];
+            for (let k = 29; k >= 0; k--) days.push(localDay(now - k * DAY));
+            const row = dict();
+            days.forEach(d => row[d] = { visits: 0, taps: 0, devices: 0, saved: 0 });
+            visits.forEach(v => { const r = row[localDay(v.t)]; if (r) { r.visits++; if (v.did.badge_tap) r.taps++; } });
+            devices.forEach(d => { const r = row[localDay(d.first)]; if (r) { r.devices++; if (d.saved > 0) r.saved++; } });
+
+            const sum = (key, list) => list.reduce((a, d) => a + row[d][key], 0);
+            const dl = list => { const known = list.filter(d => ascDownloads[d] != null); return known.length ? known.reduce((a, d) => a + ascDownloads[d], 0) : null; };
+
+            let html = '<div id="journey"><div class="chart-card" style="margin-bottom:24px">';
+            html += '<h3>From website to first Kaartje<span style="color:#555;font-weight:400"> · last 30 days, App Store devices only</span></h3>';
+
+            // The five steps as bars, each against website visits.
+            const v30 = sum('visits', days), d30 = dl(days);
+            const steps = [
+                ['Visited kaar.tje.app', v30],
+                ['Tapped App Store', sum('taps', days)],
+                ['Downloaded via a website link', d30],
+                ['Opened the app (new devices)', sum('devices', days)],
+                ['Saved a first Kaartje', sum('saved', days)]
+            ];
+            const max = Math.max(1, ...steps.map(s => s[1] || 0));
+            html += '<div class="bar-chart">';
+            steps.forEach(([label, n], k) => {
+                const w = n == null ? 0 : n / max * 100;
+                const note = n == null ? '<span style="color:#555">type in below</span>'
+                    : (k === 0 || k === 3) ? String(n) : `${n} <span style="color:#555">(${pct(n, k < 3 ? v30 : steps[3][1])})</span>`;
+                if (k === 3) html += '<div style="color:#666;font-size:12px;margin:10px 0 6px">Below this line: everyone who opened the app, from any source, not only the website.</div>';
+                html += `<div class="bar-row">
+                    <div class="bar-label" style="width:220px">${label}</div>
+                    <div class="bar-track"><div class="bar-fill" style="width:${w.toFixed(1)}%;background:${AS}"></div></div>
+                    <div class="bar-count" style="width:130px">${note}</div>
+                </div>`;
+            });
+            html += '</div>';
+            html += `<div style="color:#666;font-size:12px;margin-top:12px;line-height:1.5">
+                Percentages above the line are of website visits; “Saved a first Kaartje” is of new devices.
+                Nothing here links a visit to a device: these are totals, so read them as days and places moving together, not as one person's path.
+                A device counts on the day it first opened, and its first save may come later, so the last few days keep filling in.
+            </div></div>`;
+
+            // Per day, last 14 days, newest first, with the downloads to type in.
+            html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px">';
+            html += '<h3>Per day <span style="color:#555;font-weight:400;font-size:13px">· downloads from App Store Connect › App Analytics › Acquisition › Campaigns (landing, go, ad labels), kept in this browser</span></h3>';
+            html += '<table><thead><tr><th>Day</th><th>Visits</th><th>Tapped App Store</th><th>Downloads via website</th><th>New devices</th><th>Saved a first Kaartje</th></tr></thead><tbody>';
+            days.slice(-14).reverse().forEach(day => {
+                const r = row[day];
+                const val = ascDownloads[day] != null ? ascDownloads[day] : '';
+                html += `<tr><td>${esc(new Date(day + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric' }))}</td>
+                    <td>${r.visits}</td><td>${r.taps}</td>
+                    <td><input type="number" min="0" inputmode="numeric" value="${val}" placeholder="—" aria-label="Downloads via website on ${day}"
+                        onchange="setAscDownloads('${day}', this.value)"
+                        style="width:64px;background:#111;color:#eee;border:1px solid #333;border-radius:6px;padding:4px 6px;font:inherit"></td>
+                    <td>${r.devices}</td><td>${r.saved}</td></tr>`;
+            });
+            html += '</tbody></table></div>';
+
+            // Per region, last 30 days: the region setting on both sides
+            // (browser language en-CA → CA; the phone's Region in the app).
+            const from = now - 30 * DAY, byRegion = dict();
+            const reg = c => (byRegion[c || '?'] || (byRegion[c || '?'] = { visits: 0, taps: 0, devices: 0, saved: 0 }));
+            visits.filter(v => v.t >= from).forEach(v => { const b = reg(v.country); b.visits++; if (v.did.badge_tap) b.taps++; });
+            devices.filter(d => d.first >= from).forEach(d => {
+                const b = reg(((deviceInfo || {})[d.id] || {}).country || '');
+                b.devices++; if (d.saved > 0) b.saved++;
+            });
+            const regions = Object.keys(byRegion).sort((a, b) =>
+                (byRegion[b].visits + byRegion[b].devices) - (byRegion[a].visits + byRegion[a].devices));
+            if (regions.length) {
+                html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px">';
+                html += '<h3>Per region <span style="color:#555;font-weight:400;font-size:13px">· last 30 days, region setting, not a location</span></h3>';
+                html += '<table><thead><tr><th>Region</th><th>Visits</th><th>Tapped App Store</th><th>New devices</th><th>Saved a first Kaartje</th></tr></thead><tbody>';
+                regions.forEach(c => {
+                    const b = byRegion[c];
+                    const label = c === '?' ? '<span style="color:#666">unknown</span>' : `${countryFlag(c)} ${esc(c)}`;
+                    html += `<tr><td>${label}</td><td>${b.visits}</td><td>${b.taps}</td><td>${b.devices}</td><td>${b.saved}</td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            return html + '</div>';
+        }
+
+        function renderWebsiteTab(webRows) {
+            const pct = (n, d) => d ? `${(n / d * 100).toFixed(0)}%` : '—';
+            if (!webRows || webRows.length < 2) {
+                return `<div class="chart-card"><h3>Website</h3><div style="color:#777;font-size:14px;line-height:1.6">
+                    No visits to kaar.tje.app recorded yet.
+                    ${webRows ? '' : '<br><span style="color:#ba9b6b">The script returns no <code>webRows</code>: redeploy google_apps_script.js.</span>'}
+                    </div></div>`;
+            }
+            // One record per visit: where it came from, and what it did.
+            const all = webVisits(webRows);
 
             const funnelRows = (list, landing) => {
                 const n = list.length;
@@ -2446,7 +2560,7 @@
                 + `<div id="tab-timeline" style="display:none">${timelineHtml}</div>`
                 + `<div id="tab-sharing" style="display:none">${renderSharingTab(shareRows, shareSummary)}</div>`
                 + `<div id="tab-paywall" style="display:none">${renderPaywallTab(lastPaywall, deviceInfo)}</div>`
-                + `<div id="tab-website" style="display:none">${renderWebsiteTab(cachedWebRows)}</div>`;
+                + `<div id="tab-website" style="display:none">${renderJourney(cachedWebRows, lastUsage, deviceInfo)}${renderWebsiteTab(cachedWebRows)}</div>`;
             switchTab(activeTab);
         }
 
