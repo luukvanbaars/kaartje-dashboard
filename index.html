@@ -2172,6 +2172,8 @@
             const pw = document.getElementById('tab-paywall');
             const wb = document.getElementById('tab-website');
             if (wb) wb.style.display = name === 'website' ? '' : 'none';
+            const br = document.getElementById('tab-brands');
+            if (br) br.style.display = name === 'brands' ? '' : 'none';
             const us = document.getElementById('tab-usage');
             if (ov) ov.style.display = name === 'overview' ? '' : 'none';
             if (us) us.style.display = name === 'usage' ? '' : 'none';
@@ -2545,10 +2547,12 @@
             lastPaywallDevices = deviceInfo;
             lastUsage = summarizeUsageDays(rows, funnelRows, shareRows);
             lastUsageDevices = deviceInfo;
+            lastBrands = summarizeBrands(funnelRows);
             const tabBar = `<div class="tab-bar">
                 <button class="tab-btn" data-tab="overview" onclick="switchTab('overview')">Overview</button>
                 <button class="tab-btn" data-tab="usage" onclick="switchTab('usage')">Usage</button>
                 <button class="tab-btn" data-tab="timeline" onclick="switchTab('timeline')">Capture timeline</button>
+                <button class="tab-btn" data-tab="brands" onclick="switchTab('brands')">Brands</button>
                 <button class="tab-btn" data-tab="sharing" onclick="switchTab('sharing')">Sharing</button>
                 <button class="tab-btn" data-tab="paywall" onclick="switchTab('paywall')">Paywall</button>
                 <button class="tab-btn" data-tab="website" onclick="switchTab('website')">Website</button>
@@ -2558,6 +2562,7 @@
                 + `<div id="tab-overview">${html}</div>`
                 + `<div id="tab-usage" style="display:none">${renderUsageTab(lastUsage, deviceInfo)}</div>`
                 + `<div id="tab-timeline" style="display:none">${timelineHtml}</div>`
+                + `<div id="tab-brands" style="display:none">${renderBrandsTab(lastBrands)}</div>`
                 + `<div id="tab-sharing" style="display:none">${renderSharingTab(shareRows, shareSummary)}</div>`
                 + `<div id="tab-paywall" style="display:none">${renderPaywallTab(lastPaywall, deviceInfo)}</div>`
                 + `<div id="tab-website" style="display:none">${renderJourney(cachedWebRows, lastUsage, deviceInfo)}${renderWebsiteTab(cachedWebRows)}</div>`;
@@ -2734,6 +2739,118 @@
                 });
                 html += '</tbody></table></div>';
             }
+            return html;
+        }
+
+        // ---- Brands --------------------------------------------------------
+        // Who made the folded Kaartjes people keep. Each device sends its own
+        // totals (`brandTotals`, detail "Hallmark:13;unknown:28", b707+): a
+        // snapshot, so only the latest row per device counts. "unknown" is a
+        // back where no maker from the app's list was recognised.
+        function summarizeBrands(funnelRows) {
+            const latest = dict();
+            if (!funnelRows || funnelRows.length < 2) return [];
+            const h = funnelRows[0];
+            const sI = h.indexOf('step'), dI = h.indexOf('deviceId'), tI = h.indexOf('timestamp'),
+                  detI = h.indexOf('detail'), envI = h.indexOf('env'), cI = h.indexOf('country');
+            if (sI < 0 || dI < 0 || tI < 0 || detI < 0) return [];
+            for (let i = 1; i < funnelRows.length; i++) {
+                const r = funnelRows[i], id = r[dI];
+                if (r[sI] !== 'brandTotals' || !id || (!showInternal && isFilteredDevice(id))) continue;
+                const ms = new Date(r[tI]).getTime();
+                if (Number.isNaN(ms) || (latest[id] && latest[id].ms > ms)) continue;
+                const brands = dict();
+                String(r[detI] || '').split(';').forEach(part => {
+                    const m = /^(.{1,60}):(\d{1,5})$/.exec(part);
+                    if (m) brands[m[1]] = Number(m[2]);
+                });
+                latest[id] = { id, ms, brands, country: cI >= 0 ? String(r[cI] || '') : '',
+                               kind: envI >= 0 && r[envI] === 'appstore' ? 'appstore' : 'test' };
+            }
+            return Object.values(latest);
+        }
+
+        let brandsEnv = localStorage.getItem('brandsEnv') === 'test' ? 'test' : 'appstore';
+        let lastBrands = null;
+        function setBrandsEnv(env) {
+            brandsEnv = env === 'test' ? 'test' : 'appstore';
+            localStorage.setItem('brandsEnv', brandsEnv);
+            const el = document.getElementById('tab-brands');
+            if (el && lastBrands) el.innerHTML = renderBrandsTab(lastBrands);
+        }
+
+        function renderBrandsTab(all) {
+            const env = showInternal ? brandsEnv : 'appstore';
+            const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+            const pct = (n, d) => d ? `${Math.round(n / d * 100)}%` : '—';
+            const pill = (key, label) => `<button onclick="setBrandsEnv('${key}')" style="border:1px solid ${env === key ? '#ED9B61' : '#333'};background:${env === key ? '#2a1d14' : 'transparent'};color:${env === key ? '#ED9B61' : '#888'};border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer">${label}</button>`;
+            let html = showInternal ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+                ${pill('appstore', 'App Store')}${pill('test', 'TestFlight &amp; Debug')}</div>` : '';
+
+            const devs = all.filter(d => d.kind === env);
+            if (!devs.length) {
+                return html + `<div class="chart-card"><h3>Brands</h3><div style="color:#777;font-size:14px;line-height:1.6">
+                    No ${env === 'test' ? 'TestFlight or Debug' : 'App Store'} devices have sent brands yet. They do from build 707.</div></div>`;
+            }
+
+            const tally = list => {
+                const out = { total: 0, known: 0, brands: dict() };
+                list.forEach(d => Object.entries(d.brands).forEach(([name, n]) => {
+                    out.total += n;
+                    if (name === 'unknown') return;
+                    out.known += n;
+                    const b = out.brands[name] || (out.brands[name] = { cards: 0, devices: 0 });
+                    b.cards += n;
+                    b.devices++;
+                }));
+                out.ranked = Object.entries(out.brands)
+                    .sort((a, b) => b[1].cards - a[1].cards || b[1].devices - a[1].devices || a[0].localeCompare(b[0]));
+                return out;
+            };
+            const t = tally(devs);
+
+            html += '<div class="chart-card" style="margin-bottom:24px">';
+            html += '<h3>Brands<span style="color:#555;font-weight:400"> · who made the folded Kaartjes people keep</span></h3>';
+            html += '<div class="stats-grid">';
+            html += statCard('Recognised', pct(t.known, t.total), `${t.known} of ${plural(t.total, 'folded Kaartje')}`);
+            html += statCard('Brands', t.ranked.length, 'from the app’s list');
+            html += statCard('Devices', devs.length, 'have sent their totals');
+            html += '</div>';
+            if (t.ranked.length) {
+                const max = t.ranked[0][1].cards;
+                html += '<div class="bar-chart">';
+                t.ranked.forEach(([name, b]) => {
+                    html += `<div class="bar-row" title="${esc(name)}: ${plural(b.cards, 'Kaartje')} on ${plural(b.devices, 'device')}">
+                        <div class="bar-label" style="width:230px">${esc(name)}</div>
+                        <div class="bar-track"><div class="bar-fill" style="width:${(b.cards / max * 100).toFixed(1)}%;background:#ED9B61"></div></div>
+                        <div class="bar-count" style="width:190px">${b.cards} <span style="color:#555">(${pct(b.cards, t.known)}) · ${plural(b.devices, 'device')}</span></div>
+                    </div>`;
+                });
+                html += '</div>';
+            }
+            html += `<div style="color:#666;font-size:12px;margin-top:12px;line-height:1.5">
+                Percentages by brand are of recognised Kaartjes. The other ${plural(t.total - t.known, 'Kaartje')} had no readable maker, or one the app doesn’t know, so small makers are undercounted.
+                Copies of the same card each count, and one big collection can carry a brand: compare the device counts. Postcards aren’t read.
+                Existing collections are read a few dozen Kaartjes per launch, so a device’s totals can still be growing.
+            </div></div>`;
+
+            const byCountry = dict();
+            devs.forEach(d => (byCountry[d.country] = byCountry[d.country] || []).push(d));
+            const countries = Object.entries(byCountry).map(([cc, list]) => ({ cc, list, t: tally(list) }))
+                .sort((a, b) => b.t.total - a.t.total);
+            html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px"><h3>By country</h3>';
+            html += '<table><thead><tr><th>Country</th><th>Devices</th><th>Kaartjes</th><th>Recognised</th><th>Top brands</th></tr></thead><tbody>';
+            countries.forEach(c => {
+                const top = c.t.ranked.slice(0, 3).map(([name, b]) => `${esc(name)} <span style="color:#555">${b.cards}</span>`).join(', ');
+                html += `<tr>
+                    <td data-label="Country">${c.cc ? countryFlag(c.cc) + ' ' + esc(countryName(c.cc)) : 'Not known'}</td>
+                    <td data-label="Devices">${c.list.length}</td>
+                    <td data-label="Kaartjes">${c.t.total}</td>
+                    <td data-label="Recognised">${pct(c.t.known, c.t.total)}</td>
+                    <td data-label="Top brands">${top || '<span style="color:#555">—</span>'}</td>
+                </tr>`;
+            });
+            html += '</tbody></table></div>';
             return html;
         }
 
