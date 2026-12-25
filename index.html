@@ -897,6 +897,7 @@
             const stepCol = header.indexOf('step');
             const deviceCol = header.indexOf('deviceId');
             const tsCol = header.indexOf('timestamp');
+            const detailCol = header.indexOf('detail');
             if (stepCol < 0 || deviceCol < 0) return out;
             const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
             for (let i = 1; i < rows.length; i++) {
@@ -905,8 +906,10 @@
                 const step = row[stepCol];
                 if (!dev || !step) continue;
                 if (!showInternal && isFilteredDevice(dev)) continue;
-                const e = (out[step] = out[step] || { count: 0, devices: new Set(), devices7d: new Set() });
+                const e = (out[step] = out[step] || { count: 0, devices: new Set(), devices7d: new Set(), details: dict() });
                 e.count++;
+                const detail = detailCol < 0 ? '' : row[detailCol];
+                if (detail) e.details[detail] = (e.details[detail] || 0) + 1;
                 e.devices.add(dev);
                 const ts = row[tsCol];
                 const ms = (ts instanceof Date) ? ts.getTime() : new Date(ts).getTime();
@@ -917,7 +920,7 @@
 
         // --- Section renderers for the usage rollup ---------------------
 
-        const usageStat = (u, key) => u[key] || { count: 0, devices: new Set(), devices7d: new Set() };
+        const usageStat = (u, key) => u[key] || { count: 0, devices: new Set(), devices7d: new Set(), details: dict() };
 
         // Engagement: is the app being USED between scans? Device-level
         // pulses (each throttled app-side to one row/day/device).
@@ -965,7 +968,23 @@
             html += statCard('Outside retakes', retakesOut, `${per(retakesOut)} per started scan`);
             html += statCard('Inside retakes', retakesIn, `${per(retakesIn)} per started scan`);
             html += statCard('Backsteps', backsteps, `${per(backsteps)} per started scan`);
-            html += '</div></div>';
+            html += '</div>';
+            // How the retaken photo's card had been found (build 709 on).
+            const why = dict();
+            ['retakeOutside', 'retakeInside'].forEach((k) => {
+                Object.entries(usageStat(u, k).details).forEach(([d, n]) => { why[d] = (why[d] || 0) + n; });
+            });
+            const names = { edges: 'edges found', cutoutEdges: 'edges from the cut-out',
+                            box: 'no edges found', shape: 'taken for a cut-out', edited: 'after an edit' };
+            const line = (label, parts) => parts.length
+                ? `<div style="margin-top:12px;font-size:13px;color:#888">${label}: ${parts.join(' · ')}</div>` : '';
+            const n = (v) => `<span style="color:#fff;font-weight:600">${v}</span>`;
+            html += line('Retaken when', Object.entries(why).sort((a, b) => b[1] - a[1])
+                .map(([d, c]) => `${esc(names[d] || d)} ${n(c)}`));
+            const offers = usageStat(u, 'cropOfferUsed').details;
+            html += line('Used the crop offer', [['edges', 'adjust edges'], ['rectangle', 'make it a rectangle']]
+                .filter(([k]) => offers[k]).map(([k, l]) => `${l} ${n(offers[k])}`));
+            html += '</div>';
             return html;
         }
 
