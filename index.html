@@ -2137,7 +2137,10 @@
         // Deliberately NOT country-based alone: a real churned user in the
         // actual audience (e.g. Toronto, one visit, no save) must keep
         // counting in the funnel — drop-off measurement is the point.
-        // Apple's virtual iPhones (isAppleVirtual) count whatever they did.
+        // Apple's virtual iPhones (isAppleVirtual) count whatever they did,
+        // and so does an Irish device on California time seen on one day
+        // (Apple's Cork office): on 11 Dec 2026 one saved a card there just
+        // before 2.1 was approved.
         let REVIEW_DEVICES = new Set();
         function computeReviewDevices(rows, funnelRows) {
             const set = new Set();
@@ -2148,6 +2151,24 @@
                 for (let i = 1; i < sheet.length; i++) {
                     if (isAppleVirtual(sheet[i][mI])) set.add(sheet[i][dI]);
                 }
+            });
+            const cork = dict();
+            [rows, funnelRows].forEach(sheet => {
+                if (!sheet || sheet.length < 2) return;
+                const h = sheet[0];
+                const dI = h.indexOf('deviceId'), tI = h.indexOf('timestamp'),
+                      cI = h.indexOf('country'), tzI = h.indexOf('timezone');
+                if (dI < 0 || tI < 0 || cI < 0 || tzI < 0) return;
+                for (let i = 1; i < sheet.length; i++) {
+                    const r = sheet[i];
+                    if (!r[dI]) continue;
+                    const p = cork[r[dI]] || (cork[r[dI]] = { days: new Set(), all: true });
+                    p.days.add(String(r[tI]).slice(0, 10));
+                    if (r[cI] !== 'IE' || r[tzI] !== 'America/Los_Angeles') p.all = false;
+                }
+            });
+            Object.entries(cork).forEach(([id, p]) => {
+                if (p.all && p.days.size <= 1) set.add(id);
             });
             const saved = new Set();
             if (rows && rows.length > 1) {
