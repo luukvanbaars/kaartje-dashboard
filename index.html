@@ -1170,7 +1170,19 @@
         const PAYWALL_STEPS = new Set([
             'paywallShown', 'paywallOpened', 'paywallTierViewed', 'purchaseStarted',
             'purchaseCancelled', 'purchasePending', 'purchaseFailed',
-            'purchaseArrived', 'refunded', 'restoreResult'
+            'purchaseArrived', 'purchaseSource', 'refunded', 'restoreResult'
+        ]);
+        /// How a purchase from outside the unlock screen came about: what the
+        /// app read off Apple's record (`purchaseSource`, b721+)…
+        const ARRIVED_HOW = dict({
+            code: 'with a code',
+            free: 'for free (probably a code)',
+            family: 'through Family Sharing',
+            paid: 'elsewhere (paid)'
+        });
+        /// …and devices we know about ourselves, from before that.
+        const PROMO_CODE_DEVICES = new Set([
+            'B8CA7FE7-BDFF-4147-9977-F73ADEDF69B9'   // iPhone Duo, 26 Nov 2026
         ]);
         /// How a visit ended, in the order the page lists them.
         const VISIT_ENDS = [
@@ -1502,7 +1514,7 @@
                 const d = out.devices[id] || (out.devices[id] = {
                     id, envs: new Set(), opens: 0, legacyDays: 0, doors: dict(),
                     viewed: new Set(), bought: [], cancelled: false, pending: false,
-                    failed: false, arrived: [], refunded: [], restored: null, last: null
+                    failed: false, arrived: [], source: null, refunded: [], restored: null, last: null
                 });
                 d.envs.add(env);
                 if (!Number.isNaN(ms)) d.last = d.last == null ? ms : Math.max(d.last, ms);
@@ -1543,6 +1555,9 @@
                     case 'purchasePending':   d.pending = true;   if (v) v.pending = true;   break;
                     case 'purchaseFailed':    d.failed = true;    if (v) v.failed = true;    break;
                     case 'purchaseArrived':   d.arrived.push({ tier: detail, ms, env }); break;
+                    case 'purchaseSource':
+                        if (!d.source || !(ms < d.source.ms)) d.source = { how: detail, ms };
+                        break;
                     case 'refunded':          d.refunded.push({ tier: detail, ms, env }); break;
                     case 'restoreResult':     d.restored = detail; break;
                 }
@@ -1707,7 +1722,11 @@
                     const b = last(d.bought);
                     return tag('#1a2a1a', '#6bba6b', `Bought ${tierName(b.tier)}`) + ` <span style="color:#666;font-size:11px">${fmtDate(b.ms)}</span>`;
                 }
-                if (d.arrived.length) return tag('#1a2a1a', '#6bba6b', `Got ${tierName(last(d.arrived).tier)} elsewhere`);
+                if (d.arrived.length) {
+                    const got = `Got ${tierName(last(d.arrived).tier)} `;
+                    if (PROMO_CODE_DEVICES.has(d.id)) return tag('#1a2a1a', '#6bba6b', got + 'with a promo code');
+                    return tag('#1a2a1a', '#6bba6b', got + ((d.source && ARRIVED_HOW[d.source.how]) || 'elsewhere'));
+                }
                 if (d.pending) return tag('#1a1f2a', '#6b8bba', 'Pending (Ask to Buy?)');
                 if (d.cancelled) return tag('#2a241a', '#ba9b6b', 'Cancelled at checkout');
                 if (d.failed) return tag('#2a1a1a', '#ba6b6b', 'Purchase failed');
