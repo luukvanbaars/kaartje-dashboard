@@ -2166,9 +2166,13 @@
         // and so does an Irish device on California time seen on one day
         // (Apple's Cork office): on 11 Dec 2026 one saved a card there just
         // before 2.1 was approved.
+        // Reviewers the rules below can't catch, added by hand.
+        const KNOWN_REVIEW_DEVICES = [
+            '8BB9BBE0-5EFC-4BAE-92BF-5C7712C732E9'   // iPhone 17 Pro Max, 16 Oct 2026: tested the 20 tier the night the plans were in review
+        ];
         let REVIEW_DEVICES = new Set();
         function computeReviewDevices(rows, funnelRows) {
-            const set = new Set();
+            const set = new Set(KNOWN_REVIEW_DEVICES);
             [rows, funnelRows].forEach(sheet => {
                 if (!sheet || sheet.length < 2) return;
                 const dI = sheet[0].indexOf('deviceId'), mI = sheet[0].indexOf('deviceModel');
