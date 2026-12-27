@@ -1779,6 +1779,173 @@
             return html;
         }
 
+        // ---- Sales ---------------------------------------------------------
+        // Real App Store purchases, as the app reports them (`purchased_*`).
+        // Always without testers, reviewers and our own devices, whatever the
+        // toggle says. Money is an estimate from the US list prices; what
+        // Apple pays out is in App Store Connect.
+
+        /// US price and Apple's proceeds figure per plan, from the App Store
+        /// Connect API (26 Dec 2026). Change them with the prices.
+        const PLAN_PRICES = dict({
+            tier20:    { price: 1.99,  proceeds: 1.40 },
+            tier100:   { price: 6.99,  proceeds: 4.90 },
+            unlimited: { price: 14.99, proceeds: 10.50 }
+        });
+
+        function summarizeSales(captureRows, funnelRows, shareRows) {
+            const out = { sales: [], other: [], devices: 0 };
+            const [captures, funnel, shares] = appStoreRowsOnly(captureRows, funnelRows, shareRows);
+            const first = dict(), saves = dict(), doors = dict(), refunds = [], sources = dict();
+            const each = (sheet, fn) => {
+                if (!sheet || sheet.length < 2) return;
+                const h = sheet[0], dI = h.indexOf('deviceId'), tI = h.indexOf('timestamp');
+                if (dI < 0 || tI < 0) return;
+                for (let i = 1; i < sheet.length; i++) {
+                    const id = sheet[i][dI], ms = new Date(sheet[i][tI]).getTime();
+                    if (!id || Number.isNaN(ms) || isFilteredDevice(id)) continue;
+                    if (first[id] == null || ms < first[id]) first[id] = ms;
+                    if (fn) fn(sheet[i], id, ms, h);
+                }
+            };
+            each(shares);
+            each(captures, (row, id, ms) => (saves[id] || (saves[id] = [])).push(ms));
+            const bought = [];
+            each(funnel, (row, id, ms, h) => {
+                const step = String(row[h.indexOf('step')] || '');
+                const detail = h.indexOf('detail') < 0 ? '' : String(row[h.indexOf('detail')] || '');
+                const visit = h.indexOf('sessionId') < 0 ? '' : String(row[h.indexOf('sessionId')] || '');
+                if (step === 'paywallOpened' && visit) doors[visit] = detail;
+                else if (step === 'refunded') refunds.push({ id, tier: detail, ms });
+                else if (step === 'purchaseSource') sources[id] = detail;
+                else if (step === 'purchaseArrived') out.other.push({ id, tier: detail, ms });
+                else if (step.startsWith('purchased_')) bought.push({ id, tier: step.slice(10), ms, visit });
+            });
+            // The same plan twice on a device is Apple handing back what was
+            // already paid for, not a second sale.
+            const seen = new Set();
+            bought.sort((x, y) => x.ms - y.ms).forEach(b => {
+                const key = b.id + '|' + b.tier;
+                if (seen.has(key) || !PLAN_PRICES[b.tier]) return;
+                seen.add(key);
+                const mine = saves[b.id] || [];
+                out.sales.push({
+                    ...b, door: doors[b.visit] || null, first: first[b.id],
+                    before: mine.filter(ms => ms < b.ms).length,
+                    after: mine.filter(ms => ms >= b.ms).length,
+                    refunded: refunds.some(f => f.id === b.id && f.tier === b.tier && f.ms >= b.ms)
+                });
+            });
+            out.sales.reverse();
+            out.other.forEach(o => { o.how = PROMO_CODE_DEVICES.has(o.id) ? 'promo' : sources[o.id] || null; });
+            out.other.sort((x, y) => y.ms - x.ms);
+            out.devices = Object.keys(first).length;
+            return out;
+        }
+
+        function renderSalesTab(all, deviceInfo) {
+            const DAY = 86400000, now = Date.now();
+            const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+            const money = n => `US$${n.toFixed(2)}`;
+            const fmtDate = ms => new Date(ms).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' });
+            const none = '<span style="color:#555">—</span>';
+            const note = text => `<div style="color:#666;font-size:12px;margin-top:12px;line-height:1.5">${text}</div>`;
+            const kept = all.sales.filter(x => !x.refunded);
+            const sum = (list, key) => list.reduce((t, x) => t + PLAN_PRICES[x.tier][key], 0);
+            const badge = tier => `<span class="badge" style="background:#1c1c1c;color:${PLAN_COLORS[tier] || '#8a8a8a'}">${esc(PLAN_LABELS[tier] || tier)}</span>`;
+            const device = id => {
+                const info = deviceInfo[id] || {};
+                return (info.country ? countryFlag(info.country) + ' ' : '')
+                    + (info.model ? esc(deviceName(info.model)) : '—') + libraryNote(info);
+            };
+
+            let html = '<div class="chart-card" style="margin-bottom:24px">';
+            html += '<h3>Sales<span style="color:#555;font-weight:400"> · App Store purchases, without testers and Apple’s reviewers</span></h3>';
+            const month = kept.filter(x => x.ms >= now - 30 * DAY);
+            const buyers = new Set(kept.map(x => x.id)).size;
+            const refunded = all.sales.length - kept.length;
+            html += '<div class="stats-grid">';
+            html += statCard('Sales', kept.length, refunded ? `since launch · ${refunded} more refunded` : 'since launch');
+            html += statCard('Last 30 days', month.length, `about ${money(sum(month, 'price'))}`);
+            html += statCard('Customers paid', `$${Math.round(sum(kept, 'price'))}`, `about ${money(sum(kept, 'proceeds'))} after Apple’s 30%`);
+            html += statCard('Buyers', all.devices ? `${(buyers / all.devices * 100).toFixed(0)}%` : '—',
+                `${buyers} of ${plural(all.devices, 'device')} since launch`);
+            html += '</div>';
+            if (kept.length) {
+                const days = [];
+                for (let k = 29; k >= 0; k--) days.push(localDay(now - k * DAY));
+                html += '<div style="height:18px"></div>';
+                html += stackedDayBars(days.map(day => {
+                    const list = kept.filter(x => localDay(x.ms) === day);
+                    return { day, base: list.length, top: 0,
+                             tip: `${day}: ${plural(list.length, 'sale')}` + (list.length ? `, about ${money(sum(list, 'price'))}` : '') };
+                }), '#ED9B61', '#ED9B61');
+            }
+            html += note(`Money is worked out from the US prices (${PAYWALL_TIERS.map(t => `${esc(PLAN_LABELS[t])} ${money(PLAN_PRICES[t].price)}`).join(', ')}), so sales in other countries are approximate and tax isn’t included.
+                Apple takes 15% instead of 30% in its Small Business Program. App Store Connect has the exact figures.`);
+            html += '</div>';
+
+            if (kept.length) {
+                html += '<div class="chart-card" style="margin-bottom:24px">';
+                html += '<h3>By plan</h3><div class="bar-chart">';
+                const most = Math.max(...PAYWALL_TIERS.map(t => kept.filter(x => x.tier === t).length));
+                PAYWALL_TIERS.forEach(t => {
+                    const list = kept.filter(x => x.tier === t);
+                    html += `<div class="bar-row" title="${esc(PLAN_LABELS[t])}: ${plural(list.length, 'sale')}">
+                        <div class="bar-label" style="width:150px">${esc(PLAN_LABELS[t])}</div>
+                        <div class="bar-track">${list.length ? `<div class="bar-fill" style="width:${(list.length / most * 100).toFixed(1)}%;background:#ED9B61"></div>` : ''}</div>
+                        <div class="bar-count" style="width:150px">${list.length} <span style="color:#555">· ${money(sum(list, 'price'))}</span></div>
+                    </div>`;
+                });
+                html += '</div></div>';
+            }
+
+            if (all.sales.length) {
+                html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px">';
+                html += '<h3>Every sale <span style="color:#555;font-weight:400;font-size:13px">· newest first</span></h3>';
+                html += '<table><thead><tr><th>Date</th><th>Device</th><th>Plan</th><th>Price</th><th>Opened from</th><th>Decided after</th><th>Kaartjes saved</th></tr></thead><tbody>';
+                all.sales.forEach(x => {
+                    const mins = Math.max(0, x.ms - x.first) / 60000;
+                    const wait = mins < 60 ? plural(Math.max(1, Math.round(mins)), 'minute')
+                        : mins < 1440 ? plural(Math.round(mins / 60), 'hour') : plural(Math.round(mins / 1440), 'day');
+                    html += `<tr>
+                        <td data-label="Date">${fmtDate(x.ms)}</td>
+                        <td data-label="Device">${device(x.id)}</td>
+                        <td data-label="Plan">${badge(x.tier)}</td>
+                        <td data-label="Price">${x.refunded ? '<span class="badge" style="background:#2a1a1a;color:#ba6b6b">Refunded</span>' : money(PLAN_PRICES[x.tier].price)}</td>
+                        <td data-label="Opened from">${x.door ? esc(PAYWALL_DOORS[x.door] || x.door) : none}</td>
+                        <td data-label="Decided after">${wait}</td>
+                        <td data-label="Kaartjes saved">${x.before} before, ${x.after} since</td>
+                    </tr>`;
+                });
+                html += '</tbody></table>';
+                html += note('“Decided after” is the time from first opening Kaartje on that device to buying.');
+                html += '</div>';
+            } else {
+                html += '<div class="chart-card"><div style="color:#777;font-size:14px">No sales yet.</div></div>';
+            }
+
+            if (all.other.length) {
+                const how = dict({ promo: 'Promo code', code: 'Code', free: 'Free (probably a code)',
+                                   family: 'Family Sharing', paid: 'Paid elsewhere' });
+                html += '<div class="table-card" style="max-width:900px;margin:0 auto 32px">';
+                html += '<h3>Got a plan another way <span style="color:#555;font-weight:400;font-size:13px">· not counted as sales</span></h3>';
+                html += '<table><thead><tr><th>Date</th><th>Device</th><th>Plan</th><th>How</th></tr></thead><tbody>';
+                all.other.forEach(o => {
+                    html += `<tr>
+                        <td data-label="Date">${fmtDate(o.ms)}</td>
+                        <td data-label="Device">${device(o.id)}</td>
+                        <td data-label="Plan">${badge(o.tier)}</td>
+                        <td data-label="How">${how[o.how] || 'Not known'}</td>
+                    </tr>`;
+                });
+                html += '</tbody></table>';
+                html += note('Codes, Family Sharing, a purchase on another device, or one approved later. From build 721 the app says which.');
+                html += '</div>';
+            }
+            return html;
+        }
+
         // ---- New devices ---------------------------------------------------
         // First opens per day: the closest the analytics get to downloads.
         // The device id lives in the Keychain and survives a reinstall, so
@@ -2239,6 +2406,8 @@
             const tl = document.getElementById('tab-timeline');
             const sh = document.getElementById('tab-sharing');
             const pw = document.getElementById('tab-paywall');
+            const sl = document.getElementById('tab-sales');
+            if (sl) sl.style.display = name === 'sales' ? '' : 'none';
             const wb = document.getElementById('tab-website');
             if (wb) wb.style.display = name === 'website' ? '' : 'none';
             const br = document.getElementById('tab-brands');
@@ -2628,6 +2797,7 @@
             lastBrands = summarizeBrands(funnelRows);
             const tabBar = `<div class="tab-bar">
                 <button class="tab-btn" data-tab="overview" onclick="switchTab('overview')">Overview</button>
+                <button class="tab-btn" data-tab="sales" onclick="switchTab('sales')">Sales</button>
                 <button class="tab-btn" data-tab="usage" onclick="switchTab('usage')">Usage</button>
                 <button class="tab-btn" data-tab="timeline" onclick="switchTab('timeline')">Capture timeline</button>
                 <button class="tab-btn" data-tab="brands" onclick="switchTab('brands')">Brands</button>
@@ -2638,6 +2808,7 @@
             document.getElementById('content').innerHTML =
                 tabBar
                 + `<div id="tab-overview">${html}</div>`
+                + `<div id="tab-sales" style="display:none">${renderSalesTab(summarizeSales(rows, funnelRows, shareRows), deviceInfo)}</div>`
                 + `<div id="tab-usage" style="display:none">${renderUsageTab(lastUsage, deviceInfo)}</div>`
                 + `<div id="tab-timeline" style="display:none">${timelineHtml}</div>`
                 + `<div id="tab-brands" style="display:none">${renderBrandsTab(lastBrands)}</div>`
