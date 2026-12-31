@@ -107,6 +107,10 @@
         .day .second:not(:last-child) { margin-bottom: 2px; }
         .day .second + div { border-radius: 0; }
         .day-labels { display: flex; justify-content: space-between; color: var(--faint); font-size: 12px; margin-top: 6px; }
+        .month-labels { display: flex; color: var(--faint); font-size: 12px; margin-top: 6px; }
+        .month-labels span { flex: 1; text-align: center; min-width: 0; }
+        .assume input.field { width: 5em; margin-right: 0; padding-inline: 7px; text-align: right; }
+        .assume p { margin-top: 14px; }
         .legend { display: flex; gap: 18px; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
         .legend span { display: flex; align-items: center; gap: 7px; }
         .legend i { width: 10px; height: 10px; border-radius: 3px; }
@@ -1279,7 +1283,112 @@
             out.other.forEach(o => { o.how = PROMO_CODE_DEVICES.has(o.id) ? 'promo' : sources[o.id] || null; });
             out.other.sort((x, y) => y.ms - x.ms);
             out.devices = Object.keys(first).length;
+            out.first = first;
             return out;
+        }
+
+        // ---- Year one ------------------------------------------------------
+        // Finished months are the real figures; the rest is a scenario times
+        // the season. "Today's pace" is worked out from the data on every
+        // load, so nothing here needs updating by hand.
+
+        /// How each month compares with an ordinary one, November first: when
+        /// cards arrive and get sorted. A guess from October 2026.
+        const SEASON = [1.6, 1.8, 2, 1, 0.8, 0.8, 1.1, 1.1, 0.8, 0.8, 0.9, 0.9];
+        /// What buyers are assumed to pick, in place of a handful of sales.
+        const PLAN_MIX = dict({ tier20: 0.20, tier100: 0.35, unlimited: 0.45 });
+        const FORECAST_NAMES = dict({ pace: 'Today’s pace', grow: 'Reach grows', feature: 'Featured by Apple' });
+        const FORECAST_START = dict({ growPeople: 40, growBuy: 8, featurePeople: 120, featureBuy: 3, featureExtra: 5000, cut: 30 });
+        /// The projection made at launch, to hold the real figures against.
+        const LAUNCH_PLANS = [['Cautious', 120, 0.02], ['Expected', 500, 0.04]], LAUNCH_PLAN_PROCEEDS = 6.41;
+        let forecastSales = null, forecast = Object.assign(dict({ show: 'pace' }), FORECAST_START);
+        try {
+            const kept = JSON.parse(localStorage.getItem('dashForecast') || '{}');
+            if (FORECAST_NAMES[kept.show]) forecast.show = kept.show;
+            Object.keys(FORECAST_START).forEach(k => { if (Number.isFinite(kept[k]) && kept[k] >= 0) forecast[k] = kept[k]; });
+        } catch (e) { /* the starting figures will do */ }
+
+        function setForecast(key, value) {
+            if (key === 'reset') Object.assign(forecast, FORECAST_START);
+            else if (key === 'show') forecast.show = value;
+            else if (value !== '' && Number(value) >= 0) forecast[key] = /Buy$/.test(key) ? Math.min(100, Number(value)) : Number(value);
+            localStorage.setItem('dashForecast', JSON.stringify(forecast));
+            const box = document.getElementById('forecast'), open = !!box.querySelector('details.assume[open]');
+            box.innerHTML = renderForecast();
+            box.querySelector('details.assume').open = open;
+        }
+
+        function computeForecast(all, now) {
+            const kept = all.sales.filter(x => !x.refunded);
+            const people = Object.keys(all.first).filter(id => !PROMO_CODE_DEVICES.has(id));
+            const buyers = new Set(kept.map(x => x.id));
+            const months = SEASON.map((season, i) => {
+                const from = new Date(2026, 10 + i, 1).getTime(), to = new Date(2026, 11 + i, 1).getTime();
+                const inside = ms => ms >= from && ms < to;
+                const mine = kept.filter(x => inside(x.ms));
+                return {
+                    name: new Date(from).toLocaleDateString('en-CA', { month: 'short' }), season,
+                    done: Math.min(1, Math.max(0, (now - from) / (to - from))),
+                    people: Object.values(all.first).filter(inside).length,
+                    buyers: mine.length, proceeds: mine.reduce((t, x) => t + PLAN_PRICES[x.tier].proceeds, 0)
+                };
+            });
+            const total = (list, key) => list.reduce((t, m) => t + m[key], 0);
+            const elapsed = months.reduce((t, m) => t + m.season * m.done, 0);
+            const real = { people: total(months, 'people'), buyers: total(months, 'buyers'), proceeds: total(months, 'proceeds') };
+            const pace = { base: elapsed ? real.people / elapsed : 0, buy: people.length ? buyers.size / people.length : 0, extra: 0 };
+            const kinds = dict({
+                pace,
+                grow: { base: forecast.growPeople, buy: forecast.growBuy / 100, extra: 0 },
+                feature: { base: forecast.featurePeople, buy: forecast.featureBuy / 100, extra: forecast.featureExtra }
+            });
+            // Apple's price list gives proceeds at a 30% cut.
+            const each = Object.keys(PLAN_MIX).reduce((t, k) => t + PLAN_MIX[k] * PLAN_PRICES[k].proceeds, 0) * (100 - forecast.cut) / 70;
+            const plans = dict();
+            Object.keys(kinds).forEach(k => {
+                const s = kinds[k];
+                const rows = months.map((m, i) => {
+                    const more = (s.base * m.season + (i === 6 ? s.extra : 0)) * (1 - m.done);
+                    return { name: m.name, real: m, people: m.people + more, buyers: m.buyers + more * s.buy, more: more * s.buy * each, proceeds: m.proceeds + more * s.buy * each };
+                });
+                plans[k] = { rows, people: total(rows, 'people'), buyers: total(rows, 'buyers'), proceeds: total(rows, 'proceeds') };
+            });
+            return { real, elapsed, pace, plans, sales: kept.length, buyers: buyers.size, people: people.length };
+        }
+
+        function renderForecast() {
+            const f = computeForecast(forecastSales, Date.now()), plan = f.plans[forecast.show];
+            const money = n => `US$${Math.round(n).toLocaleString('en-US')}`, count = n => Math.round(n).toLocaleString('en-US');
+            const top = Math.max(1, ...plan.rows.map(m => m.proceeds));
+            const field = (key, label, step) => `<input class="field" type="number" min="0" step="${step}" value="${forecast[key]}" aria-label="${label}" onchange="setForecast('${key}', this.value)">`;
+            const bar = (n, second) => n > 0 ? `<div${second ? ' class="second"' : ''} style="height:${(n / top * 100).toFixed(1)}%"></div>` : '';
+            return `<div class="switch">${Object.keys(FORECAST_NAMES).map(k =>
+                    `<button type="button" class="${k === forecast.show ? 'active' : ''}" aria-pressed="${k === forecast.show}" onclick="setForecast('show', '${k}')">${FORECAST_NAMES[k]}</button>`).join('')}</div>`
+                + stats([
+                    ['You’d keep', money(plan.proceeds), `${money(f.real.proceeds)} of it already in`],
+                    ['Customers', count(plan.buyers), `${f.real.buyers} so far`],
+                    ['New people', count(plan.people), `${f.real.people} so far`]
+                ])
+                + chartLegend('Really came in', 'Projected')
+                + `<div class="days">${plan.rows.map(m => `<div class="day" title="${m.name}: ${money(m.proceeds)}, ${count(m.people)} new people">${bar(m.more, true)}${bar(m.real.proceeds)}</div>`).join('')}</div>
+                   <div class="month-labels">${plan.rows.map(m => `<span>${m.name}</span>`).join('')}</div>`
+                + `<div style="margin-top:28px">${table(['Whole year', '#You’d keep', '#New people', '#Customers'],
+                    Object.keys(FORECAST_NAMES).map(k => [FORECAST_NAMES[k], money(f.plans[k].proceeds), count(f.plans[k].people), count(f.plans[k].buyers)]))}</div>`
+                + (f.elapsed ? `<div style="margin-top:28px">${table(['So far', '#You keep', '#New people', '#Customers'], [
+                    ['Real', money(f.real.proceeds), f.real.people, f.real.buyers],
+                    ...LAUNCH_PLANS.map(([name, base, buy]) => [dim(`${name} plan`), money(base * f.elapsed * buy * LAUNCH_PLAN_PROCEEDS), count(base * f.elapsed), count(base * f.elapsed * buy)])
+                ])}</div>` : '')
+                + `<details class="assume"><summary>Change the assumptions</summary>${table(['', '#New a month', '#Buy, %', '#Extra in May'], [
+                    ['Today’s pace', f.pace.base.toFixed(1), (f.pace.buy * 100).toFixed(1), ''],
+                    ['Reach grows', field('growPeople', 'Reach grows: new people a month', 1), field('growBuy', 'Reach grows: percent who buy', 0.1), ''],
+                    ['Featured by Apple', field('featurePeople', 'Featured: new people a month', 1), field('featureBuy', 'Featured: percent who buy', 0.1), field('featureExtra', 'Featured: extra people in May', 100)]
+                  ])}<p>Apple’s cut in the months to come:
+                    <select class="field" aria-label="Apple’s cut" onchange="setForecast('cut', this.value)">${[30, 15].map(c => `<option value="${c}"${c === forecast.cut ? ' selected' : ''}>${c}%${c === 15 ? ', Small Business Program' : ''}</option>`).join('')}</select></p>
+                    <p><button type="button" class="text-btn" onclick="setForecast('reset')">Back to the starting figures</button></p></details>`
+                + note(`Today’s pace follows the data: ${f.buyers} of ${f.people} people bought since launch, and new people since November set the month.
+                    ${f.sales < 20 ? `With only ${plural(f.sales, 'sale')}, one more or less moves it a lot. ` : ''}The other two are what-ifs.
+                    The two plans are the projection made at launch in October. New people are devices that opened the app, not downloads. January counts double and spring a little less than usual, a guess at when cards get sorted.
+                    Buyers are assumed to split 20% Up to 20, 35% Up to 100 and 45% Unlimited. Real months use Apple’s 30% cut. Tax, ads and the US$99 yearly developer fee aren’t taken off.`);
         }
 
         function renderSalesTab(all, deviceInfo) {
@@ -1310,6 +1419,8 @@
                     return [esc(PLAN_LABELS[t]), list.length || dim('0'), list.length ? money(sum(list, 'price')) : ''];
                 }))}</div>`);
             }
+            forecastSales = all;
+            html += section('Year one', `<div id="forecast">${renderForecast()}</div>`, 'November 2026 to October 2027: what really came in, then a projection for the months left.');
             if (all.sales.length) {
                 html += section('Every sale', table(['Date', 'Device', 'Plan', '#Price', 'Opened from', 'Bought after', '#Saved before', '#Saved since'], all.sales.map(x => {
                     const mins = Math.max(1, Math.round((x.ms - x.first) / 60000));
