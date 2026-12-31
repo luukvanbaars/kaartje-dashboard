@@ -135,6 +135,27 @@
             font-size: 12px; font-weight: 600; color: var(--warn); background: rgba(227, 180, 90, 0.13);
         }
 
+        /* Makers: a list to edit. */
+        .maker-top { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+        .maker-top input { flex: 1; min-width: 0; max-width: 340px; }
+        .maker-top button { margin-left: auto; white-space: nowrap; }
+        .field, .maker-top input { padding: 9px 12px; background: var(--raised); border: 1px solid var(--line); border-radius: 9px; }
+        .main-btn { padding: 9px 16px; border: none; border-radius: 9px; background: var(--text); color: #111; font-weight: 600; }
+        .main-btn:disabled { opacity: 0.5; cursor: default; }
+        .text-btn { background: none; border: none; padding: 9px 0; color: var(--muted); }
+        .text-btn:hover { color: var(--text); }
+        #tab-makers tbody tr { cursor: pointer; }
+        #tab-makers tbody tr:hover td { color: #fff; background: var(--raised); }
+        #tab-makers tbody tr:focus-visible { outline-offset: -2px; }
+        .maker-form label { display: block; margin-top: 16px; font-size: 14px; color: var(--muted); }
+        .maker-form .field { display: block; width: 100%; margin-top: 5px; background: #262626; border-color: #363636; color: var(--text); resize: vertical; }
+        .maker-form .field:disabled { color: var(--faint); }
+        .maker-form .hint { margin-top: 5px; font-size: 13px; color: var(--faint); }
+        .maker-form .check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+        .maker-form .check input { accent-color: var(--accent); }
+        .maker-form .problem { margin-top: 16px; font-size: 14px; color: var(--warn); }
+        .maker-form .ends { display: flex; justify-content: space-between; flex-direction: row-reverse; margin-top: 20px; }
+
         /* How it's counted, for when a number looks odd. */
         details { margin-top: 14px; font-size: 14px; color: var(--muted); max-width: 680px; }
         summary { color: var(--faint); font-size: 13px; cursor: pointer; width: max-content; }
@@ -214,7 +235,7 @@
             .step:last-child .step-plot i { flex: 0 0 50%; }
             .scroll { margin-inline: -16px; padding-inline: 16px; }
             .scroll td { white-space: nowrap; }
-            td input { font-size: 16px; }
+            td input, .field, .maker-top input { font-size: 16px; }
             summary { padding: 10px 0; }
             .switch button { padding: 9px 14px; }
             .modal-close { width: 44px; height: 44px; margin: -10px -14px 0 0; }
@@ -256,6 +277,7 @@
         <button class="tab-btn" data-tab="usage">Usage</button>
         <button class="tab-btn" data-tab="timeline">Scans</button>
         <button class="tab-btn" data-tab="brands">Brands</button>
+        <button class="tab-btn" data-tab="makers">Makers</button>
         <button class="tab-btn" data-tab="sharing">Sharing</button>
         <button class="tab-btn" data-tab="website">Website</button>
     </nav>
@@ -1672,6 +1694,7 @@
             if (!bar.querySelector(`[data-tab="${CSS.escape(name)}"]`)) name = 'overview';
             activeTab = name;
             localStorage.setItem('dashTab', name);
+            if (name === 'makers' && !makerList && document.getElementById('tab-makers')) loadMakers();
             document.querySelectorAll('#content > [id^="tab-"]').forEach(el => { el.hidden = el.id !== 'tab-' + name; });
             bar.querySelectorAll('.tab-btn').forEach(b => {
                 const on = b.dataset.tab === name;
@@ -1843,6 +1866,7 @@
                 usage: renderUsageTab(lastUsage, deviceInfo),
                 timeline: renderScansTop(sessionsList, stepDurations, usage) + renderTimeline(sessionsList, data, deviceModels),
                 brands: renderBrandsTab(lastBrands),
+                makers: renderMakersTab(),
                 sharing: renderSharingTab(shareRows, shareSummary),
                 website: renderJourney(cachedWebRows, lastUsage, deviceInfo) + renderWebsiteTab(cachedWebRows)
             };
@@ -1990,6 +2014,166 @@
             return html;
         }
 
+
+        // ---- Makers --------------------------------------------------------
+        // The list the app recognises brands with (kaar.tje.app/makers.json).
+        // web/makers-save.php reads and saves it, with a key of its own: the
+        // dashboard's key only lets you look, this one changes what every
+        // phone gets. Phones look for a new list about once a day.
+        const MAKERS_URL = 'https://kaar.tje.app/makers-save.php';
+        const MAKERS_KEY = 'kaartjeMakersKey';
+        let makerList = null, makerSearch = '', makerNews = '', makersFailed = false;
+
+        async function loadMakers() {
+            makersFailed = false;
+            try {
+                const res = await fetch(MAKERS_URL, { cache: 'no-store' });
+                const list = await res.json();
+                if (!res.ok || !Array.isArray(list.makers)) throw new Error();
+                makerList = list;
+            } catch (e) { makersFailed = true; }
+            showMakers();
+        }
+        function showMakers() {
+            const el = document.getElementById('tab-makers');
+            if (el) el.innerHTML = renderMakersTab();
+        }
+        function renderMakersTab() {
+            if (!makerList) return makersFailed
+                ? '<p class="empty">Couldn’t load the list from kaar.tje.app. <button class="text-btn" onclick="loadMakers()">Try again</button></p>'
+                : '<p class="empty">Loading the list</p>';
+            return `<div class="maker-top">
+                    <input type="search" placeholder="Search makers" aria-label="Search makers" value="${esc(makerSearch)}" oninput="searchMakers(this.value)">
+                    <button class="main-btn" onclick="editMaker(-1)">Add maker</button></div>
+                <p class="sub" role="status" style="margin-bottom:14px">${esc(makerNews) || `${plural(makerList.makers.length, 'maker')}, version ${makerList.version}`}</p>
+                <div id="maker-rows">${makerRows()}</div>`;
+        }
+        function searchMakers(text) {
+            makerSearch = text;
+            document.getElementById('maker-rows').innerHTML = makerRows();
+        }
+        const plainText = t => String(t).normalize('NFD').replace(/[\u0300-\u036f'’`]/g, '').toLowerCase();
+        /// As the app compares them (`CardBrand.words`).
+        const makerWords = t => plainText(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ');
+        const shopHost = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url; } };
+        function makerRows() {
+            const q = plainText(makerSearch.trim());
+            const found = makerList.makers.map((m, i) => ({ m, i }))
+                .filter(({ m }) => !q || plainText([m.name, ...(m.says || []), ...(m.alone || []), m.shop || ''].join(' ')).includes(q))
+                .sort((a, b) => a.m.name.localeCompare(b.m.name));
+            if (!found.length) return '<p class="empty">No maker by that name yet.</p>';
+            return `<div class="scroll"><table><thead><tr><th>Maker</th><th>Shop</th><th></th></tr></thead><tbody>${found.map(({ m, i }) =>
+                `<tr tabindex="0" onclick="editMaker(${i})"><td>${esc(m.name)}${m.partner ? ' ' + dim('Partner') : ''}</td>
+                 <td>${m.shop ? esc(shopHost(m.shop)) : ''}</td><td class="chev"></td></tr>`).join('')}</tbody></table></div>`;
+        }
+
+        /// The form, for a maker in the list or (-1) a new one.
+        function editMaker(i) {
+            const m = i < 0 ? { name: makerRowsEmpty() ? makerSearch.trim() : '' } : makerList.makers[i];
+            const lines = list => esc((list || []).join('\n'));
+            openDialog(`<h2>${i < 0 ? 'Add maker' : 'Edit maker'}</h2>
+                <form class="maker-form" onsubmit="event.preventDefault(); saveMaker(${i})">
+                <label>Name<input class="field" id="mk-name" maxlength="60" autocomplete="off" value="${esc(m.name)}"${m.partner ? ' disabled' : ''}></label>
+                ${i < 0 ? '' : `<p class="hint">${m.partner ? 'A partner’s name can’t change, or its cards would stop being free.'
+                    : 'Cards already marked with this name keep it, and lose the shop link if you change it.'}</p>`}
+                <label>Shop<input class="field" id="mk-shop" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="example.com" value="${esc(m.shop || '')}"></label>
+                <label>Also printed as<textarea class="field" id="mk-says" rows="2">${lines(m.says)}</textarea></label>
+                <p class="hint">Other spellings on the back, one per line, like a website or Instagram name.</p>
+                <label>Only when alone on a line<textarea class="field" id="mk-alone" rows="2">${lines(m.alone)}</textarea></label>
+                <p class="hint">For names that are also ordinary words or people’s names, like Shoebox or Carlton. If the maker’s own name is one, put it here too.</p>
+                ${i < 0 ? `<label>Part of a bigger brand<select class="field" id="mk-parent"><option value="">No</option>${
+                    makerList.makers.map(x => x.name).sort((a, b) => a.localeCompare(b)).map(n => `<option>${esc(n)}</option>`).join('')}</select></label>` : ''}
+                <label class="check"><input type="checkbox" id="mk-partner"${m.partner ? ' checked disabled' : ''}> Partner: cards are free to keep</label>
+                <p class="hint">${m.partner ? 'This stays on. People were told these cards are theirs to keep.' : 'Can’t be turned off once saved.'}</p>
+                <label id="mk-key-row"${localStorage.getItem(MAKERS_KEY) ? ' hidden' : ''}>Editing key<input class="field" id="mk-key" type="password" autocomplete="off"></label>
+                <p class="problem" id="mk-problem" role="alert" hidden></p>
+                <div class="ends"><button class="main-btn" id="mk-save">Save</button>
+                ${i < 0 || m.partner ? '' : `<button type="button" class="text-btn" onclick="removeMaker(${i}, this)">Remove</button>`}</div></form>`,
+                i < 0 ? 'Add maker' : 'Edit maker', true);
+            if (i < 0) document.getElementById('mk-name').focus();
+        }
+        const makerRowsEmpty = () => !makerList.makers.some(m => plainText(m.name).includes(plainText(makerSearch.trim())));
+
+        function makerProblem(text) {
+            const el = document.getElementById('mk-problem');
+            if (el) { el.textContent = text; el.hidden = !text; }
+        }
+        async function saveMaker(i) {
+            const value = id => document.getElementById(id).value.trim();
+            const lines = id => [...new Set(value(id).split('\n').map(t => t.trim()).filter(Boolean))];
+            const old = i < 0 ? null : makerList.makers[i];
+            const m = { name: value('mk-name') };
+            if (m.name.length < 2 || /[:;]/.test(m.name)) return makerProblem('The name needs 2 to 60 letters, without : or ;');
+            const same = makerList.makers.find((x, k) => k !== i && makerWords(x.name) === makerWords(m.name));
+            if (same) return makerProblem(`${same.name} is already in the list.`);
+            const says = lines('mk-says'), alone = lines('mk-alone');
+            if (says.length) m.says = says;
+            if (alone.length) m.alone = alone;
+            // Anything here counts anywhere on a back, so a few letters would
+            // turn up on everyone's cards.
+            const short = says.find(t => makerWords(t).length < 4);
+            if (short && !(old && (old.says || []).includes(short))) return makerProblem(`“${short}” is too short to look for anywhere. Put it under “Only when alone on a line”.`);
+            let shop = value('mk-shop');
+            if (shop) {
+                if (!/^https?:\/\//i.test(shop)) shop = 'https://' + shop;
+                try { shop = new URL(shop).href; } catch (e) { shop = ''; }
+                if (!/^https?:\/\/[^/]+\.[^/]+/.test(shop)) return makerProblem('That shop address isn’t a web address.');
+                m.shop = old && old.shop && new URL(old.shop).href === shop ? old.shop : shop;
+            }
+            if (document.getElementById('mk-partner').checked) m.partner = true;
+
+            const makers = makerList.makers.slice();
+            if (old) makers[i] = m;
+            else {
+                // The app takes the first maker that fits, so one that's part
+                // of another, or whose name holds another's, goes before it.
+                const parent = value('mk-parent'), mine = [m.name, ...says].map(makerWords);
+                const at = makers.findIndex(x => x.name === parent || [x.name, ...(x.says || [])].map(makerWords)
+                    .some(w => w && mine.some(t => ` ${t} `.includes(` ${w} `))));
+                makers.splice(at < 0 ? makers.length : at, 0, m);
+            }
+            await sendMakers(makers, `${m.name} is saved. Phones pick it up within a day or so.`);
+        }
+        function removeMaker(i, button) {
+            if (!button.dataset.sure) {
+                button.dataset.sure = '1';
+                button.textContent = 'Remove for good?';
+                return;
+            }
+            const name = makerList.makers[i].name;
+            sendMakers(makerList.makers.filter((m, k) => k !== i), `${name} is removed.`);
+        }
+        async function sendMakers(makers, news) {
+            const typed = document.getElementById('mk-key').value.trim(), key = typed || localStorage.getItem(MAKERS_KEY);
+            const keyRow = document.getElementById('mk-key-row'), save = document.getElementById('mk-save');
+            if (!key) { keyRow.hidden = false; return makerProblem('Enter the editing key first.'); }
+            if (save.disabled) return;
+            makerProblem('');
+            save.disabled = true;
+            save.textContent = 'Saving';
+            try {
+                // As plain text, so the browser doesn't ask the server first.
+                const res = await fetch(MAKERS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+                    body: JSON.stringify({ key, base: makerList.version, makers }) });
+                const reply = await res.json().catch(() => ({}));
+                if (res.ok && Array.isArray(reply.makers)) {
+                    localStorage.setItem(MAKERS_KEY, key);
+                    makerList = reply;
+                    makerNews = news;
+                    makerSearch = '';
+                    closeTlDetail();
+                    showMakers();
+                    return;
+                }
+                if (res.status === 403 && reply.message) { localStorage.removeItem(MAKERS_KEY); keyRow.hidden = false; }
+                makerProblem((reply.message || `The server refused it (${res.status}).`)
+                    + (res.status === 409 ? ' Copy what you typed, then reload the page.' : ''));
+            } catch (e) {
+                makerProblem('Couldn’t reach kaar.tje.app. Reload the page to see whether it was saved.');
+            }
+            save.disabled = false;
+            save.textContent = 'Save';
+        }
 
         // First run to first Kaartje, by DEVICE: of those that saw the tour,
         // how many got to each step. The Scans tab's funnel counts every scan
@@ -2359,15 +2543,18 @@
             document.documentElement.style.overflow = still ? 'hidden' : '';
         }
         function showTlDetail(i) {
-            if (!tlDetails[i]) return;
+            if (tlDetails[i]) openDialog(tlDetails[i], 'Scan');
+        }
+        /// `form`: something typed in it isn't lost to a click beside it.
+        function openDialog(body, label, form) {
             closeTlDetail();
             tlReturnFocus = document.activeElement;
             const overlay = document.createElement('div');
             overlay.id = 'tl-modal-overlay';
             overlay.className = 'modal-overlay';
-            overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Scan">
-                <button class="modal-close" onclick="closeTlDetail()" aria-label="Close">✕</button>${tlDetails[i]}</div>`;
-            overlay.addEventListener('click', e => { if (e.target === overlay) closeTlDetail(); });
+            overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${label}">
+                <button class="modal-close" onclick="closeTlDetail()" aria-label="Close">✕</button>${body}</div>`;
+            overlay.addEventListener('click', e => { if (e.target === overlay && !form) closeTlDetail(); });
             document.body.appendChild(overlay);
             pageBehindDialog(true);
             overlay.querySelector('.modal-close').focus({ focusVisible: false });
